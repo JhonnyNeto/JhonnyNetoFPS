@@ -29,7 +29,6 @@
   .sw.on { background:var(--green); border-color:var(--green); color:#06220d; font-weight:700; }
   .steps { margin:14px 0 0; font:15px/1.6 Consolas,"Courier New",monospace; overflow-wrap:anywhere; }
   .a { color:var(--red); } .b { color:var(--blue); }
-  .cols { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:16px; }
   canvas { width:100%; height:auto; display:block; border-radius:4px; }
   .tops, .row { display:grid; gap:8px; align-items:center; }
   .tops { grid-template-columns:repeat(3,1fr); margin-bottom:12px; }
@@ -44,7 +43,7 @@
   #yt { display:inline-block; background:#d81f26; color:#fff; font-weight:700; text-decoration:none; padding:11px 20px; border-radius:6px; }
   #yt:hover, #yt:focus-visible { background:#b3151b; }
   [hidden] { display:none !important; }
-  @media (max-width:760px) { .cols { grid-template-columns:minmax(0,1fr); } .switches { grid-template-columns:repeat(4,1fr); } }
+  @media (max-width:760px) { .switches { grid-template-columns:repeat(4,1fr); } }
 </style>
 </head>
 <body>
@@ -62,12 +61,13 @@
 
   <section id="answer" class="card" aria-live="polite" hidden></section>
 
-  <div class="cols" id="details" hidden>
-    <section class="card" id="shot">
-      <h2>Seu print</h2>
-      <canvas id="view"></canvas>
-      <p class="note">A imagem é lida no seu aparelho e não é enviada para lugar nenhum.</p>
-    </section>
+  <section class="card" id="shot" hidden>
+    <h2 id="shotTitle">Seu print</h2>
+    <canvas id="view"></canvas>
+    <p class="note">A imagem é lida no seu aparelho e não é enviada para lugar nenhum.</p>
+  </section>
+
+  <div id="details" hidden>
     <section class="card">
       <h2>Números lidos (clique para corrigir)</h2>
       <div class="tops">
@@ -329,7 +329,7 @@ const Core = (() => {
       v[sl.k] = readSlot(img, { ...c, ty }, L.s, sl);
       boxes[sl.k] = c;
     }
-    return { v, boxes, s:L.s };
+    return { v, boxes, s:L.s, tx:L.tx, ty:L.ty };
   }
 
   // Mesma regra do Bunker Helper original (divisão arredonda para baixo).
@@ -377,21 +377,60 @@ function steps(cls, name, n, on, col) {
   return `<div class="${cls}">${name}: ${t.replace(/</g, '&lt;')}</div>`;
 }
 
-function calc() {
+let shot = null; // print original + posição do painel
+
+// Desenha o print e marca em cima dele as chaves que devem ser ligadas.
+function draw(on) {
+  if (!shot) return;
+  const { src, r } = shot, cv = $('view'), x = cv.getContext('2d');
+  $('shotTitle').textContent = on ? 'Ligue as chaves marcadas em verde' : 'Seu print';
+  if (!r) { cv.width = src.width; cv.height = src.height; x.drawImage(src, 0, 0); return; }
+  const s = r.s, X0 = Math.max(0, r.tx + 400 * s), Y0 = Math.max(0, r.ty + 165 * s);
+  const w = Math.min(src.width, r.tx + 1510 * s) - X0, h = Math.min(src.height, r.ty + 1010 * s) - Y0, k = 1400 / w;
+  cv.width = 1400; cv.height = Math.round(h * k);
+  x.imageSmoothingQuality = 'high';
+  x.drawImage(src, X0, Y0, w, h, 0, 0, cv.width, cv.height);
+  const z = s * k, px = v => (v * s + r.tx - X0) * k, py = v => (v * s + r.ty - Y0) * k;
+  const box = (a, b, c, d) => { x.beginPath(); x.roundRect(px(a), py(b), c * z, d * z, 10 * z); };
+  if (on) for (let i = 0; i < 8; i++) {
+    const y = 223 + 84.7 * i, yes = on.includes(i + 1);
+    if (!yes) {
+      x.fillStyle = 'rgba(0,0,0,.62)';
+      box(640, y - 7, 212, 76); x.fill(); box(1054, y - 17, 202, 80); x.fill();
+      continue;
+    }
+    x.strokeStyle = '#39ff6a'; x.lineWidth = 5 * z;
+    box(640, y - 7, 212, 76); x.stroke(); box(1054, y - 17, 202, 80); x.stroke();
+    // Etiqueta no vão entre as chaves e os números.
+    x.fillStyle = '#39ff6a'; box(862, y + 6, 182, 50); x.fill();
+    x.fillStyle = '#04210c'; x.font = `800 ${32 * z}px "Segoe UI",system-ui,sans-serif`; x.textAlign = 'center'; x.textBaseline = 'middle';
+    x.fillText(`${i + 1} LIGAR`, px(953), py(y + 32));
+  }
+  x.lineWidth = 3 * z; x.strokeStyle = '#ffd24a';
+  for (const [id, c] of Object.entries(r.boxes)) if ($(id).classList.contains('doubt')) {
+    const p = 4 * s; x.strokeRect((c.x0 - p - X0) * k, (c.y0 - p - Y0) * k, (c.x1 - c.x0 + 2 * p) * k, (c.y1 - c.y0 + 2 * p) * k);
+  }
+}
+
+function calc() { draw(result()); }
+
+// Mostra a resposta e devolve as chaves a ligar (ou null se não há solução).
+function result() {
   const num = id => /^\s*-?\d+\s*$/.test($(id).value) ? +$(id).value : NaN;
   const I = num('in'), A = num('outA'), B = num('outB');
-  if ([I, A, B].some(isNaN)) return show('', 'Preencha Input, Output A e Output B.');
+  if ([I, A, B].some(isNaN)) return void show('', 'Preencha Input, Output A e Output B.');
   const a = [], b = [];
   for (let i = 1; i <= 8; i++) { a.push($('a' + i).value); b.push($('b' + i).value); }
   const bad = [...a, ...b].findIndex(f => isNaN(Core.apply(1, f)));
-  if (bad >= 0) return show('bad', `<div class="big">Fórmula inválida na chave ${bad % 8 + 1}</div>Use o formato +50, -10, *2 ou /2.`);
+  if (bad >= 0) return void show('bad', `<div class="big">Fórmula inválida na chave ${bad % 8 + 1}</div>Use o formato +50, -10, *2 ou /2.`);
   const on = Core.solve(I, A, B, a, b);
-  if (!on) return show('bad', '<div class="big">Nenhuma combinação resolve</div>Algum número deve ter sido lido errado. Compare os campos com o print e corrija: a conta refaz na hora.');
+  if (!on) return void show('bad', '<div class="big">Nenhuma combinação resolve</div>Algum número deve ter sido lido errado. Compare os campos com o print e corrija: a conta refaz na hora.');
   const doubt = document.querySelector('.doubt');
   show('ok', `<div class="big">${on.length ? 'LIGUE: ' + on.join(', ') : 'Não precisa ligar nenhuma chave'}</div>
     <div class="switches">${[1,2,3,4,5,6,7,8].map(i => `<div class="sw ${on.includes(i) ? 'on' : ''}"><b>${i}</b><small>${on.includes(i) ? 'LIGAR' : 'desligada'}</small></div>`).join('')}</div>
     <div class="steps">${steps('a', 'A', I, on, 'a')}${steps('b', 'B', I, on, 'b')}</div>
     <p class="note">Chave 1 é a de cima. Depois é só puxar a alavanca.${doubt ? ' <b style="color:var(--warn)">Confira os campos com borda amarela antes.</b>' : ''}</p>`);
+  return on;
 }
 
 async function load(file) {
@@ -401,18 +440,15 @@ async function load(file) {
   catch { return show('bad', '<div class="big">Não consegui abrir essa imagem</div>Use um print em PNG, JPG ou WEBP.'); }
   show('', 'Lendo o print...');
   await new Promise(r => setTimeout(r, 30));
-  const cv = $('view'), k = Math.min(1, 3840 / bmp.width), x = cv.getContext('2d', { willReadFrequently:true });
+  const cv = document.createElement('canvas'), k = Math.min(1, 3840 / bmp.width), x = cv.getContext('2d', { willReadFrequently:true });
   cv.width = Math.round(bmp.width * k); cv.height = Math.round(bmp.height * k);
   x.drawImage(bmp, 0, 0, cv.width, cv.height);
   const r = Core.read(x.getImageData(0, 0, cv.width, cv.height));
   $('details').hidden = false; $('shot').hidden = false;
+  shot = { src:cv, r };
   for (const id of KEYS) { $(id).value = r ? r.v[id].text : ''; $(id).classList.toggle('doubt', !!r && r.v[id].doubt); }
+  if (!r) draw(null);
   if (!r) return show('bad', '<div class="big">Não achei o painel nesse print</div>O print precisa mostrar o painel inteiro e de frente, com Input, Output A, Output B e as 8 linhas. Se preferir, preencha os campos abaixo.');
-  x.lineWidth = Math.max(2, 2.5 * r.s);
-  for (const [id, c] of Object.entries(r.boxes)) {
-    x.strokeStyle = r.v[id].doubt ? '#ffd24a' : '#f08a24';
-    const p = 5 * r.s; x.strokeRect(c.x0 - p, c.y0 - p, c.x1 - c.x0 + 2 * p, c.y1 - c.y0 + 2 * p);
-  }
   calc();
 }
 
@@ -425,7 +461,7 @@ addEventListener('dragover', e => { e.preventDefault(); $('drop').classList.add(
 addEventListener('dragleave', e => { if (!e.relatedTarget) $('drop').classList.remove('over'); });
 addEventListener('drop', e => { e.preventDefault(); $('drop').classList.remove('over'); load(e.dataTransfer.files[0]); });
 document.querySelectorAll('.tops input, #rows input').forEach(i => i.oninput = () => { i.classList.remove('doubt'); calc(); });
-$('manual').onclick = e => { e.preventDefault(); $('details').hidden = false; $('shot').hidden = true; KEYS.forEach(id => { $(id).value = ''; $(id).classList.remove('doubt'); }); calc(); $('in').focus(); };
+$('manual').onclick = e => { e.preventDefault(); $('details').hidden = false; $('shot').hidden = true; shot = null; KEYS.forEach(id => { $(id).value = ''; $(id).classList.remove('doubt'); }); calc(); $('in').focus(); };
 </script>
 </body>
 </html>
